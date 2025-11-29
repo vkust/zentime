@@ -1,0 +1,5 @@
+{
+  "name": "ZenTime",
+  "description": "A minimalist, aesthetic clock and timer application with fullscreen focus mode.",
+  "requestFramePermissions": []
+}
