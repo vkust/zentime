@@ -146,4 +146,5 @@ server {
 [Inter](https://github.com/rsms/inter) и
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) распространяются
 по лицензии [SIL Open Font License 1.1](https://openfontlicense.org/).
-В проект включены только используемые подмножества (latin + cyrillic).
+В проект включены только используемые подмножества (latin + cyrillic);
+тексты лицензий лежат в [`public/fonts/`](public/fonts) и попадают в сборку.
