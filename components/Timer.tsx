@@ -1,256 +1,278 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, RotateCcw, Edit2, Check, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Edit2, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { Button } from './Button';
+import { useTimer } from '../hooks/useTimer';
+import { playAlarm, prepareAlarm } from '../utils/alarm';
 import { TimeDisplayProps } from '../types';
 
+const RADIUS = 120;
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+
+const formatTime = (totalSeconds: number): string => {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+};
+
+const clampInput = (value: string, maxLength: number): string =>
+  value.replace(/\D/g, '').slice(0, maxLength);
+
 export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
-  const [timeLeft, setTimeLeft] = useState(300);
-  const [initialTime, setInitialTime] = useState(300);
-  const [isActive, setIsActive] = useState(false);
-  const [isFinished, setIsFinished] = useState(false);
+  const { duration, remaining, isRunning, isFinished, toggle, reset, adjust, changeDuration } =
+    useTimer();
+
   const [isEditing, setIsEditing] = useState(false);
-  
-  // Edit mode states
-  const [editMinutes, setEditMinutes] = useState("05");
-  const [editSeconds, setEditSeconds] = useState("00");
-
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const RADIUS = 120;
-  const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
-
-  // Sound notification
-  const playAlarm = () => {
-    try {
-      const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioContext) return;
-      
-      const ctx = new AudioContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      
-      // Double beep
-      const now = ctx.currentTime;
-      
-      osc.type = 'sine';
-      // First beep
-      osc.frequency.setValueAtTime(880, now); 
-      gain.gain.setValueAtTime(0.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-      
-      // Second beep
-      osc.frequency.setValueAtTime(880, now + 0.4); 
-      gain.gain.setValueAtTime(0.1, now + 0.4);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
-
-      osc.start(now);
-      osc.stop(now + 0.8);
-    } catch (e) {
-      console.error("Audio playback failed", e);
-    }
-  };
+  const [editMinutes, setEditMinutes] = useState('05');
+  const [editSeconds, setEditSeconds] = useState('00');
 
   useEffect(() => {
-    if (isActive && timeLeft > 0) {
-      intervalRef.current = setInterval(() => {
-        setTimeLeft((prev) => prev - 1);
-      }, 1000);
-    } else if (timeLeft === 0 && isActive) {
-      // Timer finished just now
-      setIsActive(false);
-      setIsFinished(true);
-      playAlarm();
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    }
+    if (!isFinished) return;
+
+    playAlarm();
+
+    const previousTitle = document.title;
+    document.title = 'Время вышло — ZenTime';
 
     return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
+      document.title = previousTitle;
     };
-  }, [isActive, timeLeft]);
-
-  const toggleTimer = () => {
-    if (isFinished) {
-        resetTimer();
-        return;
-    }
-    setIsActive(!isActive);
-  };
-
-  const resetTimer = () => {
-    setIsActive(false);
-    setIsFinished(false);
-    setTimeLeft(initialTime);
-  };
-
-  const adjustTime = (amount: number) => {
-    if (isActive) return;
-    const newTime = Math.max(0, timeLeft + amount);
-    setTimeLeft(newTime);
-    setInitialTime(newTime);
-    setIsFinished(false);
-  };
+  }, [isFinished]);
 
   const startEditing = () => {
-    if (isActive) return;
-    const m = Math.floor(timeLeft / 60);
-    const s = timeLeft % 60;
-    setEditMinutes(m.toString().padStart(2, '0'));
-    setEditSeconds(s.toString().padStart(2, '0'));
+    if (isRunning) return;
+
+    setEditMinutes(Math.floor(remaining / 60).toString().padStart(2, '0'));
+    setEditSeconds((remaining % 60).toString().padStart(2, '0'));
     setIsEditing(true);
   };
 
+  const editTotalSeconds = (parseInt(editMinutes, 10) || 0) * 60 + (parseInt(editSeconds, 10) || 0);
+
   const saveEdit = () => {
-    const m = parseInt(editMinutes) || 0;
-    const s = parseInt(editSeconds) || 0;
-    const totalSeconds = (m * 60) + s;
-    setInitialTime(totalSeconds);
-    setTimeLeft(totalSeconds);
-    setIsEditing(false);
-    setIsFinished(false);
-  };
+    if (editTotalSeconds <= 0) return;
 
-  const cancelEdit = () => {
+    changeDuration(editTotalSeconds);
     setIsEditing(false);
   };
 
-  const formatTime = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  const handleEditKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') saveEdit();
+    if (event.key === 'Escape') setIsEditing(false);
   };
 
-  // Progress calculation for SVG circle
-  const progress = isFinished ? 0 : initialTime === 0 ? 0 : timeLeft / initialTime;
+  const handleToggle = () => {
+    prepareAlarm();
+    toggle();
+  };
+
+  const progress = isFinished || duration === 0 ? 0 : remaining / duration;
   const dashOffset = CIRCUMFERENCE * (1 - progress);
 
   return (
-    <div className="flex flex-col items-center justify-center w-full max-w-4xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500">
-      
+    <div
+      className={`mx-auto flex w-full flex-col items-center justify-center animate-in fade-in slide-in-from-bottom-4 duration-500 ${
+        isFullScreen ? 'max-w-none' : 'max-w-4xl'
+      }`}
+    >
       {/* Timer Visualization */}
       <div className="relative mb-8 md:mb-12">
         {/* Background Circle */}
-        <svg 
-            className={`transform -rotate-90 transition-all duration-500 ${isFullScreen ? 'w-[50vh] h-[50vh]' : 'w-72 h-72 md:w-96 md:h-96'}`} 
-            viewBox="0 0 260 260"
+        <svg
+          className={`-rotate-90 transform transition-all duration-500 ${
+            isFullScreen
+              ? 'h-[min(50vh,90vw)] w-[min(50vh,90vw)]'
+              : 'h-72 w-72 max-w-full md:h-96 md:w-96'
+          }`}
+          viewBox="0 0 260 260"
+          aria-hidden="true"
         >
-          <circle
-            cx="130"
-            cy="130"
-            r={RADIUS}
-            stroke="#1e293b"
-            strokeWidth="8"
-            fill="transparent"
-          />
+          <circle cx="130" cy="130" r={RADIUS} stroke="#1e293b" strokeWidth="8" fill="transparent" />
           {/* Progress Circle */}
           <circle
             cx="130"
             cy="130"
             r={RADIUS}
-            stroke={isFinished ? "#f43f5e" : "#3b82f6"}
+            stroke={isFinished ? '#f43f5e' : '#3b82f6'}
             strokeWidth="8"
             fill="transparent"
             strokeDasharray={CIRCUMFERENCE}
             strokeDashoffset={dashOffset}
             strokeLinecap="round"
-            className={`transition-all duration-1000 ease-linear ${isActive ? '' : 'transition-colors'}`}
+            className="transition-all duration-500 ease-linear"
           />
         </svg>
 
         {/* Digital Time Overlay */}
-        <div className="absolute inset-0 flex flex-col items-center justify-center z-20">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center">
           {isFinished ? (
-            <div className="text-center animate-bounce duration-1000">
-              <span className={`${isFullScreen ? 'text-[6vh]' : 'text-4xl md:text-5xl'} font-bold text-rose-500 block mb-2`}>
+            <div role="status" className="text-center animate-bounce duration-1000">
+              <span
+                className={`${
+                  isFullScreen ? 'text-[6vh]' : 'text-4xl md:text-5xl'
+                } mb-2 block font-bold text-rose-500`}
+              >
                 Время
               </span>
-              <span className={`${isFullScreen ? 'text-[6vh]' : 'text-4xl md:text-5xl'} font-bold text-rose-500 block`}>
+              <span
+                className={`${
+                  isFullScreen ? 'text-[6vh]' : 'text-4xl md:text-5xl'
+                } block font-bold text-rose-500`}
+              >
                 вышло
               </span>
             </div>
           ) : isEditing ? (
             <div className="flex items-center gap-2">
-              <input 
-                type="number" 
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={2}
+                aria-label="Минуты"
                 value={editMinutes}
-                onChange={(e) => setEditMinutes(e.target.value.slice(0, 3))}
-                className={`${isFullScreen ? 'text-[10vh] w-[20vh]' : 'text-6xl md:text-8xl w-32 md:w-40'} bg-transparent border-b-2 border-blue-500 text-center font-mono focus:outline-none text-white`}
+                onChange={(event) => setEditMinutes(clampInput(event.target.value, 2))}
+                onFocus={(event) => event.currentTarget.select()}
+                onMouseUp={(event) => event.currentTarget.select()}
+                onKeyDown={handleEditKeyDown}
                 autoFocus
+                className={`${
+                  isFullScreen ? 'w-[20vh] text-[10vh]' : 'w-32 text-6xl md:w-40 md:text-8xl'
+                } border-b-2 border-blue-500 bg-transparent text-center font-mono text-white focus:outline-none`}
               />
-              <span className={`${isFullScreen ? 'text-[10vh]' : 'text-6xl md:text-8xl'} text-slate-500 pb-4`}>:</span>
-              <input 
-                type="number" 
+              <span
+                className={`${
+                  isFullScreen ? 'text-[10vh]' : 'text-6xl md:text-8xl'
+                } pb-4 text-slate-500`}
+              >
+                :
+              </span>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={2}
+                aria-label="Секунды"
                 value={editSeconds}
-                onChange={(e) => setEditSeconds(e.target.value.slice(0, 2))}
-                className={`${isFullScreen ? 'text-[10vh] w-[20vh]' : 'text-6xl md:text-8xl w-32 md:w-40'} bg-transparent border-b-2 border-blue-500 text-center font-mono focus:outline-none text-white`}
+                onChange={(event) => setEditSeconds(clampInput(event.target.value, 2))}
+                onFocus={(event) => event.currentTarget.select()}
+                onMouseUp={(event) => event.currentTarget.select()}
+                onKeyDown={handleEditKeyDown}
+                className={`${
+                  isFullScreen ? 'w-[20vh] text-[10vh]' : 'w-32 text-6xl md:w-40 md:text-8xl'
+                } border-b-2 border-blue-500 bg-transparent text-center font-mono text-white focus:outline-none`}
               />
             </div>
           ) : (
-            <div 
+            <button
+              type="button"
               onClick={startEditing}
-              className={`group relative cursor-pointer ${isFullScreen ? 'text-[12vh]' : 'text-6xl md:text-8xl'} font-mono font-bold text-white transition-transform active:scale-95`}
+              disabled={isRunning}
+              title="Изменить время"
+              aria-label={`Изменить время таймера, сейчас ${formatTime(remaining)}`}
+              className={`group relative rounded-2xl px-2 font-mono font-bold text-white transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 active:scale-95 disabled:cursor-default ${
+                isFullScreen ? 'text-[12vh]' : 'text-6xl md:text-8xl'
+              }`}
             >
-              {formatTime(timeLeft)}
-              {!isActive && (
-                <Edit2 className="absolute -right-8 top-1/2 -translate-y-1/2 w-6 h-6 text-slate-600 opacity-0 group-hover:opacity-100 transition-opacity" />
+              {formatTime(remaining)}
+              {!isRunning && (
+                <Edit2
+                  aria-hidden="true"
+                  className="absolute -right-8 top-1/2 h-6 w-6 -translate-y-1/2 text-slate-600 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                />
               )}
-            </div>
+            </button>
           )}
         </div>
       </div>
 
       {/* Controls */}
-      <div className={`flex flex-col gap-6 items-center z-10 ${isFullScreen && !isEditing ? 'opacity-20 hover:opacity-100 transition-opacity duration-300' : ''}`}>
-        
+      <div
+        className={`z-10 flex flex-col items-center gap-6 transition-opacity duration-300 ${
+          isFullScreen && !isEditing ? 'opacity-30 hover:opacity-100 focus-within:opacity-100' : ''
+        }`}
+      >
         {isEditing ? (
-           <div className="flex gap-4">
-             <Button onClick={saveEdit} variant="primary" className="bg-green-600 hover:bg-green-500 shadow-green-900/20">
-               <Check size={24} /> <span className="hidden md:inline">Сохранить</span>
-             </Button>
-             <Button onClick={cancelEdit} variant="secondary">
-               <X size={24} /> <span className="hidden md:inline">Отмена</span>
-             </Button>
-           </div>
+          <div className="flex gap-4">
+            <Button
+              onClick={saveEdit}
+              variant="primary"
+              disabled={editTotalSeconds <= 0}
+              title={editTotalSeconds <= 0 ? 'Время должно быть больше нуля' : 'Сохранить'}
+              className="bg-green-600 shadow-green-900/20 hover:bg-green-500"
+            >
+              <Check size={24} aria-hidden="true" /> <span className="hidden md:inline">Сохранить</span>
+            </Button>
+            <Button onClick={() => setIsEditing(false)} variant="secondary">
+              <X size={24} aria-hidden="true" /> <span className="hidden md:inline">Отмена</span>
+            </Button>
+          </div>
         ) : (
           <>
             {/* Time Adjustments (Only when paused) */}
-            {!isActive && !isFinished && (
-              <div className="flex gap-3 mb-2">
-                <Button variant="secondary" onClick={() => adjustTime(-60)} className="px-4 py-2 text-sm">
-                   -1m
+            {!isRunning && !isFinished && (
+              <div className="mb-2 flex gap-2 md:gap-3">
+                <Button
+                  variant="secondary"
+                  onClick={() => adjust(-60)}
+                  disabled={remaining <= 0}
+                  className="px-3 py-2 text-sm md:px-4"
+                  aria-label="Минус одна минута"
+                >
+                  −1м
                 </Button>
-                <Button variant="secondary" onClick={() => adjustTime(-10)} className="px-4 py-2 text-sm">
-                   -10s
+                <Button
+                  variant="secondary"
+                  onClick={() => adjust(-10)}
+                  disabled={remaining <= 0}
+                  className="px-3 py-2 text-sm md:px-4"
+                  aria-label="Минус десять секунд"
+                >
+                  −10с
                 </Button>
-                <Button variant="secondary" onClick={() => adjustTime(10)} className="px-4 py-2 text-sm">
-                   +10s
+                <Button
+                  variant="secondary"
+                  onClick={() => adjust(10)}
+                  className="px-3 py-2 text-sm md:px-4"
+                  aria-label="Плюс десять секунд"
+                >
+                  +10с
                 </Button>
-                 <Button variant="secondary" onClick={() => adjustTime(60)} className="px-4 py-2 text-sm">
-                   +1m
+                <Button
+                  variant="secondary"
+                  onClick={() => adjust(60)}
+                  className="px-3 py-2 text-sm md:px-4"
+                  aria-label="Плюс одна минута"
+                >
+                  +1м
                 </Button>
               </div>
             )}
 
             {/* Main Actions */}
             <div className="flex gap-4">
-              <Button 
-                onClick={toggleTimer} 
-                variant={isActive ? "secondary" : isFinished ? "ghost" : "primary"}
-                className={isActive ? "" : "pl-8 pr-8"}
+              <Button
+                onClick={handleToggle}
+                variant={isRunning ? 'secondary' : 'primary'}
+                className={isRunning ? '' : 'pl-8 pr-8'}
+                aria-label={
+                  isRunning ? 'Поставить на паузу' : isFinished ? 'Запустить заново' : 'Запустить'
+                }
               >
-                 {isActive ? <Pause size={28} /> : <Play size={28} fill="currentColor" />}
-                 <span className="sr-only">{isActive ? "Pause" : "Start"}</span>
+                {isRunning ? (
+                  <Pause size={28} aria-hidden="true" />
+                ) : (
+                  <Play size={28} fill="currentColor" aria-hidden="true" />
+                )}
               </Button>
 
-              <Button 
-                onClick={resetTimer} 
+              <Button
+                onClick={reset}
                 variant="danger"
-                disabled={isActive && !isFinished}
+                disabled={isRunning && !isFinished}
                 title="Сброс"
+                aria-label="Сбросить таймер"
               >
-                <RotateCcw size={28} />
+                <RotateCcw size={28} aria-hidden="true" />
               </Button>
             </div>
           </>

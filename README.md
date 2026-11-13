@@ -1,20 +1,149 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# ZenTime
 
-# Run and deploy your AI Studio app
+Минималистичные часы и таймер с режимом фокуса: крупный циферблат без лишнего,
+четыре темы оформления, таймер с круговым прогрессом и звуковым сигналом.
 
-This contains everything you need to run your app locally.
+<p align="center">
+  <img src="docs/clock.png" alt="ZenTime — часы" width="100%" />
+</p>
 
-View your app in AI Studio: https://ai.studio/apps/drive/1G-vOsR69zfudhOXRaAbC4roMsP1I4-TI
+## Возможности
 
-## Run Locally
+- **Часы** — время и дата на русском языке, четыре темы (Aurora, Neon, Sunset, Zen).
+  Выбранная тема сохраняется в `localStorage`.
+- **Таймер** — обратный отсчёт по реальному дедлайну: не отстаёт в фоновой
+  вкладке и не сбрасывается при переключении между часами и таймером.
+- **Управление** — быстрая корректировка ±10 с / ±1 мин, ручной ввод времени,
+  пауза, сброс, перезапуск после сигнала.
+- **Сигнал** — двойной звуковой сигнал через Web Audio API и смена заголовка
+  вкладки по завершении; звук разблокируется кликом по кнопке запуска.
+- **Полноэкранный режим** — интерфейс скрывается и появляется по движению мыши,
+  тапу или нажатию клавиши.
+- **Локальные шрифты** — Inter и JetBrains Mono поставляются вместе с проектом,
+  без обращений к внешним CDN.
 
-**Prerequisites:**  Node.js
+<p align="center">
+  <img src="docs/timer.png" alt="ZenTime — таймер" width="100%" />
+</p>
 
+## Стек
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+React 19 · TypeScript · Vite 6 · Tailwind CSS 3 · `lucide-react`
+
+## Быстрый старт
+
+Требуется Node.js 20+.
+
+```bash
+npm ci        # установка зависимостей по package-lock.json
+npm run dev   # http://localhost:3000
+```
+
+Production-сборка складывается в `dist/`:
+
+```bash
+npm run build
+npm run preview   # локальный просмотр собранной версии
+```
+
+## Скрипты
+
+| Команда             | Что делает                                  |
+| ------------------- | ------------------------------------------- |
+| `npm run dev`       | Дев-сервер Vite с HMR                       |
+| `npm run typecheck` | Проверка типов (`tsc --noEmit`)             |
+| `npm run build`     | Проверка типов + production-сборка в `dist` |
+| `npm run preview`   | Локальный просмотр собранной версии         |
+
+## Структура
+
+```
+App.tsx                 шапка, переключение видов, полноэкранный режим
+components/
+  Clock.tsx             часы и темы оформления
+  Timer.tsx             таймер: ввод времени, прогресс, управление
+  Button.tsx            кнопка с вариантами оформления
+hooks/
+  useTimer.ts           логика таймера на основе дедлайна
+utils/
+  alarm.ts              звуковой сигнал и разблокировка AudioContext
+assets/fonts/           локальные woff2 (Inter, JetBrains Mono)
+docs/                   скриншоты для README
+index.css               Tailwind, @font-face и базовые стили
+tailwind.config.cjs     тема: цвета, шрифты, плагин animate
+```
+
+## Как это устроено
+
+**Таймер не плывёт.** Вместо вычитания секунды каждую итерацию `setInterval`
+хранится абсолютное время окончания (`Date.now() + seconds * 1000`). Оставшееся
+время пересчитывается от текущих часов, поэтому троттлинг фоновой вкладки не
+накапливает ошибку, а после возврата на вкладку отсчёт сразу корректный.
+
+**Оба вида остаются смонтированными.** Часы и таймер скрываются через CSS
+(`hidden`), а не размонтируются, поэтому запущенный отсчёт и выбранная тема
+не теряются при переключении вкладок.
+
+**Звук.** Один общий `AudioContext` создаётся и разблокируется по клику на
+«Запустить» (требование autoplay-политики браузеров), а по завершении
+проигрывается короткий двойной сигнал.
+
+## Деплой
+
+Приложение полностью статическое: ни сервера, ни базы данных, ни переменных
+окружения не требуется. В `vite.config.ts` задан `base: './'`, поэтому одна и та
+же сборка работает и в корне домена, и в подпапке (например, `/clock/`).
+
+1. `npm ci && npm run build`
+2. Скопировать **содержимое** `dist/` на хостинг:
+
+```
+public_html/
+├── index.html
+├── favicon.svg
+└── assets/
+    ├── index-*.js
+    ├── index-*.css
+    └── *.woff2
+```
+
+Варианты размещения:
+
+- **Обычный хостинг / VPS** — загрузить файлы в `public_html` (`www`, `/var/www/...`).
+- **Netlify / Vercel / Cloudflare Pages** — build command `npm run build`,
+  output directory `dist`.
+- **GitHub Pages** — опубликовать содержимое `dist` в ветке `gh-pages`;
+  относительные пути позволяют размещать проект в подпапке репозитория.
+
+Для nginx достаточно отдавать статику, а `index.html` держать без кэша:
+
+```nginx
+server {
+    listen 80;
+    server_name clock.example.com;
+    root /var/www/zentime;
+    index index.html;
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+}
+```
+
+### Ограничения браузеров
+
+- В Safari на iPhone Fullscreen API для обычных страниц недоступен — кнопка
+  полноэкранного режима там не сработает (на десктопе и Android работает).
+- Звук воспроизводится только после взаимодействия со страницей; это уже
+  учтено — контекст разблокируется при запуске таймера.
+
+## Шрифты
+
+[Inter](https://github.com/rsms/inter) и
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) распространяются
+по лицензии [SIL Open Font License 1.1](https://openfontlicense.org/).
+В проект включены только используемые подмножества (latin + cyrillic).
