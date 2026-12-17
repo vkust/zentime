@@ -1,52 +1,76 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Edit2, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { Button } from './Button';
-import { useTimer } from '../hooks/useTimer';
+import { TimePicker } from './TimePicker';
+import { type TimerApi } from '../hooks/useTimer';
 import { playAlarm, prepareAlarm } from '../utils/alarm';
+import { formatTime } from '../utils/time';
 import { TimeDisplayProps } from '../types';
 
 const RADIUS = 120;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+const ALARM_REPEAT_INTERVAL_MS = 4000;
+const ALARM_REPEAT_COUNT = 3;
 
-const formatTime = (totalSeconds: number): string => {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-};
+interface TimerProps extends TimeDisplayProps {
+  timer: TimerApi;
+  isActiveView: boolean;
+}
 
-const clampInput = (value: string, maxLength: number): string =>
-  value.replace(/\D/g, '').slice(0, maxLength);
-
-export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
-  const { duration, remaining, isRunning, isFinished, toggle, reset, adjust, changeDuration } =
-    useTimer();
+export const Timer: React.FC<TimerProps> = ({ isFullScreen, timer, isActiveView }) => {
+  const { duration, remaining, isRunning, isFinished, toggle, reset, adjust, changeDuration } = timer;
 
   const [isEditing, setIsEditing] = useState(false);
-  const [editMinutes, setEditMinutes] = useState('05');
-  const [editSeconds, setEditSeconds] = useState('00');
+  const [editMinutes, setEditMinutes] = useState(5);
+  const [editSeconds, setEditSeconds] = useState(0);
 
+  const wasFinishedRef = useRef(isFinished);
+
+  // Сигнал звучит только в момент перехода «идёт → время вышло»,
+  // а не при восстановлении уже завершённого таймера после перезагрузки.
   useEffect(() => {
-    if (!isFinished) return;
+    const wasFinished = wasFinishedRef.current;
+    wasFinishedRef.current = isFinished;
+    if (!isFinished || wasFinished) return;
 
-    playAlarm();
-
-    const previousTitle = document.title;
-    document.title = 'Время вышло — ZenTime';
-
-    return () => {
-      document.title = previousTitle;
+    const notify = () => {
+      playAlarm();
+      if (typeof navigator.vibrate === 'function') {
+        navigator.vibrate([200, 100, 200]);
+      }
     };
+
+    notify();
+
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification('ZenTime', { body: 'Время вышло' });
+      } catch {
+        // Уведомление не является критичным — сигнал уже подан.
+      }
+    }
+
+    let repeats = 1;
+    const intervalId = window.setInterval(() => {
+      notify();
+      repeats += 1;
+      if (repeats >= ALARM_REPEAT_COUNT) {
+        window.clearInterval(intervalId);
+      }
+    }, ALARM_REPEAT_INTERVAL_MS);
+
+    return () => window.clearInterval(intervalId);
   }, [isFinished]);
 
   const startEditing = () => {
     if (isRunning) return;
 
-    setEditMinutes(Math.floor(remaining / 60).toString().padStart(2, '0'));
-    setEditSeconds((remaining % 60).toString().padStart(2, '0'));
+    setEditMinutes(Math.floor(remaining / 60));
+    setEditSeconds(remaining % 60);
     setIsEditing(true);
   };
 
-  const editTotalSeconds = (parseInt(editMinutes, 10) || 0) * 60 + (parseInt(editSeconds, 10) || 0);
+  const editTotalSeconds = editMinutes * 60 + editSeconds;
 
   const saveEdit = () => {
     if (editTotalSeconds <= 0) return;
@@ -55,15 +79,75 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
     setIsEditing(false);
   };
 
-  const handleEditKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') saveEdit();
-    if (event.key === 'Escape') setIsEditing(false);
+  const handleEditKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Enter') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    event.preventDefault();
+    saveEdit();
+  };
+
+  const handlePickerChange = ({ minutes, seconds }: { minutes: number; seconds: number }) => {
+    setEditMinutes(minutes);
+    setEditSeconds(seconds);
   };
 
   const handleToggle = () => {
     prepareAlarm();
     toggle();
   };
+
+  const isZeroState = !isRunning && !isFinished && remaining <= 0;
+
+  const handleMainAction = () => {
+    // В состоянии 00:00 запускать нечего — открываем редактирование,
+    // чтобы кнопка не была «мёртвой».
+    if (isZeroState) {
+      startEditing();
+      return;
+    }
+    handleToggle();
+  };
+
+  // Горячие клавиши таймера: Space — старт/пауза, R — сброс, E — редактирование,
+  // Escape — отмена редактирования.
+  useEffect(() => {
+    if (!isActiveView) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+
+      if (event.key === 'Escape' && isEditing) {
+        event.preventDefault();
+        setIsEditing(false);
+        return;
+      }
+
+      if (isEditing) return;
+
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+
+      if (event.code === 'Space') {
+        if (target?.closest('button, a')) return;
+        event.preventDefault();
+        handleMainAction();
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === 'r') {
+        event.preventDefault();
+        reset();
+      } else if (key === 'e') {
+        event.preventDefault();
+        startEditing();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
 
   const progress = isFinished || duration === 0 ? 0 : remaining / duration;
   const dashOffset = CIRCUMFERENCE * (1 - progress);
@@ -74,6 +158,8 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
         isFullScreen ? 'max-w-none' : 'max-w-4xl'
       }`}
     >
+      <h1 className="sr-only">Таймер</h1>
+
       {/* Timer Visualization */}
       <div className="relative mb-8 md:mb-12">
         {/* Background Circle */}
@@ -105,7 +191,7 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
         {/* Digital Time Overlay */}
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center">
           {isFinished ? (
-            <div role="status" className="text-center animate-bounce duration-1000">
+            <div className="text-center animate-bounce duration-1000">
               <span
                 className={`${
                   isFullScreen ? 'text-[6vh]' : 'text-4xl md:text-5xl'
@@ -122,44 +208,11 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
               </span>
             </div>
           ) : isEditing ? (
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={2}
-                aria-label="Минуты"
-                value={editMinutes}
-                onChange={(event) => setEditMinutes(clampInput(event.target.value, 2))}
-                onFocus={(event) => event.currentTarget.select()}
-                onMouseUp={(event) => event.currentTarget.select()}
-                onKeyDown={handleEditKeyDown}
-                autoFocus
-                className={`${
-                  isFullScreen ? 'w-[20vh] text-[10vh]' : 'w-32 text-6xl md:w-40 md:text-8xl'
-                } border-b-2 border-blue-500 bg-transparent text-center font-mono text-white focus:outline-none`}
-              />
-              <span
-                className={`${
-                  isFullScreen ? 'text-[10vh]' : 'text-6xl md:text-8xl'
-                } pb-4 text-slate-500`}
-              >
-                :
-              </span>
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={2}
-                aria-label="Секунды"
-                value={editSeconds}
-                onChange={(event) => setEditSeconds(clampInput(event.target.value, 2))}
-                onFocus={(event) => event.currentTarget.select()}
-                onMouseUp={(event) => event.currentTarget.select()}
-                onKeyDown={handleEditKeyDown}
-                className={`${
-                  isFullScreen ? 'w-[20vh] text-[10vh]' : 'w-32 text-6xl md:w-40 md:text-8xl'
-                } border-b-2 border-blue-500 bg-transparent text-center font-mono text-white focus:outline-none`}
+            <div className="flex flex-col items-center" onKeyDown={handleEditKeyDown}>
+              <TimePicker
+                minutes={Math.min(editMinutes, 99)}
+                seconds={Math.min(editSeconds, 59)}
+                onChange={handlePickerChange}
               />
             </div>
           ) : (
@@ -167,7 +220,7 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
               type="button"
               onClick={startEditing}
               disabled={isRunning}
-              title="Изменить время"
+              title="Изменить время (E)"
               aria-label={`Изменить время таймера, сейчас ${formatTime(remaining)}`}
               className={`group relative rounded-2xl px-2 font-mono font-bold text-white transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 active:scale-95 disabled:cursor-default ${
                 isFullScreen ? 'text-[12vh]' : 'text-6xl md:text-8xl'
@@ -177,7 +230,7 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
               {!isRunning && (
                 <Edit2
                   aria-hidden="true"
-                  className="absolute -right-8 top-1/2 h-6 w-6 -translate-y-1/2 text-slate-600 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                  className="absolute -right-8 top-1/2 h-6 w-6 -translate-y-1/2 text-slate-400 opacity-60 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                 />
               )}
             </button>
@@ -195,14 +248,14 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
           <div className="flex gap-4">
             <Button
               onClick={saveEdit}
-              variant="primary"
+              variant="success"
               disabled={editTotalSeconds <= 0}
               title={editTotalSeconds <= 0 ? 'Время должно быть больше нуля' : 'Сохранить'}
-              className="bg-green-600 shadow-green-900/20 hover:bg-green-500"
+              aria-label="Сохранить"
             >
               <Check size={24} aria-hidden="true" /> <span className="hidden md:inline">Сохранить</span>
             </Button>
-            <Button onClick={() => setIsEditing(false)} variant="secondary">
+            <Button onClick={() => setIsEditing(false)} variant="secondary" aria-label="Отмена" title="Отмена">
               <X size={24} aria-hidden="true" /> <span className="hidden md:inline">Отмена</span>
             </Button>
           </div>
@@ -210,38 +263,38 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
           <>
             {/* Time Adjustments (Only when paused) */}
             {!isRunning && !isFinished && (
-              <div className="mb-2 flex gap-2 md:gap-3">
+              <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
                 <Button
                   variant="secondary"
+                  size="sm"
                   onClick={() => adjust(-60)}
                   disabled={remaining <= 0}
-                  className="px-3 py-2 text-sm md:px-4"
-                  aria-label="Минус одна минута"
+                  aria-label="−1м — минус одна минута"
                 >
                   −1м
                 </Button>
                 <Button
                   variant="secondary"
+                  size="sm"
                   onClick={() => adjust(-10)}
                   disabled={remaining <= 0}
-                  className="px-3 py-2 text-sm md:px-4"
-                  aria-label="Минус десять секунд"
+                  aria-label="−10с — минус десять секунд"
                 >
                   −10с
                 </Button>
                 <Button
                   variant="secondary"
+                  size="sm"
                   onClick={() => adjust(10)}
-                  className="px-3 py-2 text-sm md:px-4"
-                  aria-label="Плюс десять секунд"
+                  aria-label="+10с — плюс десять секунд"
                 >
                   +10с
                 </Button>
                 <Button
                   variant="secondary"
+                  size="sm"
                   onClick={() => adjust(60)}
-                  className="px-3 py-2 text-sm md:px-4"
-                  aria-label="Плюс одна минута"
+                  aria-label="+1м — плюс одна минута"
                 >
                   +1м
                 </Button>
@@ -251,15 +304,32 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
             {/* Main Actions */}
             <div className="flex gap-4">
               <Button
-                onClick={handleToggle}
+                onClick={handleMainAction}
                 variant={isRunning ? 'secondary' : 'primary'}
-                className={isRunning ? '' : 'pl-8 pr-8'}
+                size="lg"
+                title={
+                  isRunning
+                    ? 'Пауза (Space)'
+                    : isFinished
+                      ? 'Запустить заново (Space)'
+                      : isZeroState
+                        ? 'Задать время (E)'
+                        : 'Запустить (Space)'
+                }
                 aria-label={
-                  isRunning ? 'Поставить на паузу' : isFinished ? 'Запустить заново' : 'Запустить'
+                  isRunning
+                    ? 'Поставить на паузу'
+                    : isFinished
+                      ? 'Запустить заново'
+                      : isZeroState
+                        ? 'Задать время'
+                        : 'Запустить'
                 }
               >
                 {isRunning ? (
                   <Pause size={28} aria-hidden="true" />
+                ) : isZeroState ? (
+                  <Edit2 size={28} aria-hidden="true" />
                 ) : (
                   <Play size={28} fill="currentColor" aria-hidden="true" />
                 )}
@@ -268,8 +338,7 @@ export const Timer: React.FC<TimeDisplayProps> = ({ isFullScreen }) => {
               <Button
                 onClick={reset}
                 variant="danger"
-                disabled={isRunning && !isFinished}
-                title="Сброс"
+                title="Сброс (R)"
                 aria-label="Сбросить таймер"
               >
                 <RotateCcw size={28} aria-hidden="true" />

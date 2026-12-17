@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const MAX_SECONDS = 99 * 60 + 59;
 const TICK_INTERVAL_MS = 250;
+const STORAGE_KEY = 'zentime:timer';
 
 const clampSeconds = (value: number): number => Math.min(Math.max(0, Math.floor(value)), MAX_SECONDS);
 
@@ -22,17 +23,83 @@ export interface TimerApi {
   changeDuration: (seconds: number) => void;
 }
 
+interface TimerSnapshot {
+  duration: number;
+  remaining: number;
+  isRunning: boolean;
+  isFinished: boolean;
+  endAt: number | null;
+}
+
+const createInitialSnapshot = (initialSeconds: number): TimerSnapshot => ({
+  duration: clampSeconds(initialSeconds),
+  remaining: clampSeconds(initialSeconds),
+  isRunning: false,
+  isFinished: false,
+  endAt: null,
+});
+
+/**
+ * Восстанавливает состояние таймера из localStorage.
+ * Если таймер шёл — оставшееся время пересчитывается по абсолютному дедлайну.
+ */
+const loadSnapshot = (initialSeconds: number): TimerSnapshot => {
+  const fallback = createInitialSnapshot(initialSeconds);
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+
+    const parsed = JSON.parse(raw) as Partial<TimerSnapshot>;
+    if (typeof parsed.duration !== 'number' || !Number.isFinite(parsed.duration)) return fallback;
+
+    const duration = clampSeconds(parsed.duration);
+
+    if (parsed.isRunning && typeof parsed.endAt === 'number' && Number.isFinite(parsed.endAt)) {
+      const remaining = Math.max(0, Math.ceil((parsed.endAt - Date.now()) / 1000));
+      if (remaining > 0) {
+        return {
+          duration,
+          remaining: clampSeconds(remaining),
+          isRunning: true,
+          isFinished: false,
+          endAt: parsed.endAt,
+        };
+      }
+      return { duration, remaining: 0, isRunning: false, isFinished: true, endAt: null };
+    }
+
+    const remaining = clampSeconds(
+      typeof parsed.remaining === 'number' && Number.isFinite(parsed.remaining)
+        ? parsed.remaining
+        : duration,
+    );
+
+    return {
+      duration,
+      remaining,
+      isRunning: false,
+      isFinished: Boolean(parsed.isFinished) && remaining === 0,
+      endAt: null,
+    };
+  } catch {
+    return fallback;
+  }
+};
+
 /**
  * Таймер, привязанный к абсолютному дедлайну.
  * Благодаря этому отсчёт не «плывёт» от троттлинга таймеров браузера
  * и корректно догоняет реальное время после возврата на вкладку.
+ * Состояние сохраняется в localStorage и переживает перезагрузку страницы.
  */
 export const useTimer = (initialSeconds = 300): TimerApi => {
-  const [duration, setDuration] = useState(() => clampSeconds(initialSeconds));
-  const [remaining, setRemaining] = useState(() => clampSeconds(initialSeconds));
-  const [isRunning, setIsRunning] = useState(false);
-  const [isFinished, setIsFinished] = useState(false);
-  const endAtRef = useRef<number | null>(null);
+  const [initial] = useState(() => loadSnapshot(initialSeconds));
+  const [duration, setDuration] = useState(initial.duration);
+  const [remaining, setRemaining] = useState(initial.remaining);
+  const [isRunning, setIsRunning] = useState(initial.isRunning);
+  const [isFinished, setIsFinished] = useState(initial.isFinished);
+  const endAtRef = useRef<number | null>(initial.endAt);
 
   useEffect(() => {
     if (!isRunning) return;
@@ -64,6 +131,22 @@ export const useTimer = (initialSeconds = 300): TimerApi => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [isRunning]);
+
+  // Сохранение состояния: перезагрузка страницы не сбрасывает таймер.
+  useEffect(() => {
+    try {
+      const snapshot: TimerSnapshot = {
+        duration,
+        remaining,
+        isRunning,
+        isFinished,
+        endAt: endAtRef.current,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Приватный режим или переполненное хранилище — просто не сохраняем.
+    }
+  }, [duration, remaining, isRunning, isFinished]);
 
   const begin = useCallback((seconds: number) => {
     const safeSeconds = clampSeconds(seconds);
